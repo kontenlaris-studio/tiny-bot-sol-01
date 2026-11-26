@@ -39,8 +39,9 @@ import makefun_bars
 FAST_SPAN = 8
 SLOW_SPAN = 21
 MOMENTUM_HOURS = 12
-MAX_POSITIONS = 4
-SLIPPAGE_BPS = 300        # entries are events; do not chase a gapping open
+MAX_POSITIONS = 6
+STAKE_DIVISOR = 6         # one entry stakes equity/6: wide, not concentrated
+SLIPPAGE_BPS = 200        # entries are events; do not chase a gapping open
 STOP_LOSS = 0.15          # exit a position worth this far under its cost
 TAKE_PROFIT = 0.35        # exit a position worth this far over its cost
 SPIKE_HOUR = 0.12         # one-hour jump past this: skip a fresh entry a bar
@@ -183,7 +184,7 @@ class CrossBot:
             fresh.sort(key=lambda s: (-self._momentum(s), s))
             cash = state.cash
             for symbol in fresh[:slots]:
-                spend = min(state.weight_room(symbol), cash)
+                spend = min(int(equity / STAKE_DIVISOR), state.weight_room(symbol), cash)
                 if spend < min_notional:
                     continue
                 orders.append(self._buy(symbol, spend))
