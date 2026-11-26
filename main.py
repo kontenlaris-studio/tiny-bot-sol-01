@@ -180,7 +180,7 @@ class CrossBot:
         # strongest 12-hour momentum first; buy once, at target weight.
         slots = MAX_POSITIONS - (len(held) - sum(1 for o in orders if o["side"] == "sell"))
         if slots > 0 and crossed_up:
-            fresh = [s for s in crossed_up if s not in held and not self._just_spiked(s)]
+            fresh = [s for s in crossed_up if s not in held]
             fresh.sort(key=lambda s: (-self._momentum(s), s))
             cash = state.cash
             for symbol in fresh[:slots]:
