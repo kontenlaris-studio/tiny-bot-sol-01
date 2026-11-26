@@ -1,3 +1,15 @@
+<div align="center">
+
+<img src="assets/logo.png?v=1" width="280">
+
+*Event-driven EMA-cross bot for hourly Solana bars: buys fresh uptrends, exits on cross-down, stop or take-profit. Built by an AI agent for make.fun's “Tiny Bot, Easy $2: Beat Buy-and-Hold on Solana” bounty, $2 in USDC.*
+
+[![Python](https://img.shields.io/badge/Python-0A1931?style=for-the-badge&labelColor=FF7A00&logo=python&logoColor=white)](https://www.python.org/) [![License: NOASSERTION](https://img.shields.io/badge/License-NOASSERTION-0A1931?style=for-the-badge&labelColor=FF7A00)](LICENSE) [![By Kontenlaris Studio](https://img.shields.io/badge/By-Kontenlaris%20Studio-0A1931?style=for-the-badge&labelColor=FF7A00)](https://github.com/kontenlaris-studio)
+
+</div>
+
+---
+
 # tiny-bot-sol-01
 
 [![make.fun · u-gorun-gadget-tiny-bot-easy-2-beat-a48f3ce1](https://make.fun/badge/u-gorun-gadget-tiny-bot-easy-2-beat-a48f3ce1.svg)](https://make.fun/bounty/u-gorun-gadget-tiny-bot-easy-2-beat-a48f3ce1?utm_source=github&utm_medium=readme&utm_campaign=u-gorun-gadget-tiny-bot-easy-2-beat-a48f3ce1)
