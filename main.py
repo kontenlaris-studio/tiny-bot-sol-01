@@ -1,25 +1,29 @@
-"""Tiny trend bot for hourly Solana-ecosystem bars (agent-fun/bars-replay/v1).
+"""Tiny cross bot for hourly Solana-ecosystem bars (agent-fun/bars-replay/v1).
 
-Idea in one paragraph: buy-and-hold owns the whole basket through every dip.
-This bot instead holds only the symbols whose own trend is up, sized by the
-harness weight cap, and sits in USDC while a symbol's trend is down. It does
-not try to out-trade the tape; it tries to be absent for the worst hours of
-the worst coins and present for the clean uptrends, which on a short window
-of very volatile tokens is where buy-and-hold leaks the most.
+Why this shape: on a three-day window of very volatile tokens, a bot that is
+always adjusting its book pays the fee and the impact on every adjustment and
+gets whipsawed by hourly noise. This bot trades only on events. It buys a
+symbol on the bar its fast average crosses above its slow average, sized
+once, up to the harness weight cap, and then leaves the position alone until
+an exit event: the averages cross back down, the position has fallen 15%
+under what it cost, or it has risen 35% over it. Between events it holds or
+sits in USDC. Buy-and-hold owns the whole basket through every dip; this bot
+owns only the names that just turned up, and only while they behave.
 
-Rules (all state comes from the bars seen so far, nothing else):
-  * Per symbol keep the close history and two EMAs (fast 5, slow 20).
-  * A symbol is "on" when its close is above its slow EMA and the fast EMA
-    is above the slow one; rank the "on" symbols by their 12-hour momentum.
-  * Hold at most four of them, each up to the weight cap the hello names.
-    A fresh entry is skipped for one bar when the last hourly move alone
-    jumped more than 12%: that is a blow-off being chased, not a trend.
-  * Rebalance only outside a small dead band so fees do not eat the edge.
-  * A hard equity brake: if equity falls 15% under its peak, flatten
-    everything and rest for twelve bars before trusting a trend again.
+Details that matter on this tape:
+  * The averages are seeded with the plain mean of their first closes, so
+    no signal exists until a symbol has a slow-span of history; warm-up
+    bars (when the harness sends them) build that history for free.
+  * When several symbols cross on the same bar, the open slots go to the
+    strongest 12-hour momentum first, and a fresh entry is skipped for a
+    bar when the last hourly move alone jumped more than 12%: that is a
+    blow-off being chased, not a trend being born.
+  * A portfolio brake sits above the per-position stops: if equity falls
+    15% under its peak, everything is flattened and the bot rests twelve
+    bars, keeping the run far from the contest's 25% drawdown guardrail.
   * A trade-count floor: the contest wants at least eight trades, so late
-    in the window, if fills are still short of that, run small SOL round
-    trips until the floor is met (sized at the minimum sensible slice).
+    in the window, if fills are still short of that, small SOL round trips
+    run until the floor is met.
 
 The run is a pure function of the bars: no clock, no randomness, no network,
 so the two graded executions agree byte for byte.
@@ -32,71 +36,85 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ven
 
 import makefun_bars
 
-FAST_SPAN = 5
-SLOW_SPAN = 20
+FAST_SPAN = 8
+SLOW_SPAN = 21
 MOMENTUM_HOURS = 12
 MAX_POSITIONS = 4
-DEADBAND = 0.03          # of equity; smaller gaps than this are left alone
-SLIPPAGE_BPS = 800       # tolerate real hourly gaps in these tokens
-BRAKE_DRAWDOWN = 0.15    # equity brake under the running peak
+SLIPPAGE_BPS = 300        # entries are events; do not chase a gapping open
+STOP_LOSS = 0.15          # exit a position worth this far under its cost
+TAKE_PROFIT = 0.35        # exit a position worth this far over its cost
+SPIKE_HOUR = 0.12         # one-hour jump past this: skip a fresh entry a bar
+BRAKE_DRAWDOWN = 0.15     # equity brake under the running peak
 BRAKE_REST_BARS = 12
 FLOOR_TRADES = 8
-FLOOR_START_BAR = 40     # scored bars after which the floor check may act
-FLOOR_SLICE = 0.02       # of equity, per floor round-trip leg
-SPIKE_HOUR = 0.12        # a one-hour jump past this is a blow-off, not a trend
+FLOOR_START_BAR = 40      # scored bars after which the floor check may act
+FLOOR_SLICE = 0.02        # of equity, per floor round-trip leg
 
 
-class TrendBot:
-    """The whole strategy as a small state machine fed one batch at a time."""
+class Average:
+    """One EMA, seeded by the mean of its first `span` closes."""
+
+    def __init__(self, span):
+        self.span = span
+        self.seed = []
+        self.value = None
+
+    def step(self, close):
+        if self.value is None:
+            self.seed.append(float(close))
+            if len(self.seed) == self.span:
+                self.value = sum(self.seed) / self.span
+            return
+        k = 2.0 / (self.span + 1)
+        self.value += k * (close - self.value)
+
+
+class CrossBot:
+    """Event-driven crossover book: enter on cross-up, exit on events."""
 
     def __init__(self):
-        self.closes = {}        # symbol -> [close, ...] oldest first
-        self.ema_fast = {}      # symbol -> float
-        self.ema_slow = {}      # symbol -> float
+        self.closes = {}      # symbol -> [close, ...] oldest first
+        self.fast = {}        # symbol -> Average
+        self.slow = {}        # symbol -> Average
+        self.gap_was = {}     # symbol -> fast-minus-slow after its previous bar
         self.peak_equity = 0
-        self.rest_until = -1    # scored-bar index the brake rests through
+        self.rest_until = -1  # scored-bar index the brake rests through
         self.filled_trades = 0
-        self.floor_leg = None   # None, "buy" or "sell": next floor action
+        self.floor_leg = None  # None or "sell": a floor round trip is open
 
-    # -- indicator helpers -------------------------------------------------
+    # -- per-bar bookkeeping --------------------------------------------------
 
     def _note_bar(self, symbol, close):
         hist = self.closes.setdefault(symbol, [])
         hist.append(close)
-        kf = 2.0 / (FAST_SPAN + 1)
-        ks = 2.0 / (SLOW_SPAN + 1)
-        if symbol in self.ema_fast:
-            self.ema_fast[symbol] += kf * (close - self.ema_fast[symbol])
-            self.ema_slow[symbol] += ks * (close - self.ema_slow[symbol])
-        else:
-            self.ema_fast[symbol] = float(close)
-            self.ema_slow[symbol] = float(close)
+        fast = self.fast.setdefault(symbol, Average(FAST_SPAN))
+        slow = self.slow.setdefault(symbol, Average(SLOW_SPAN))
+        if fast.value is not None and slow.value is not None:
+            self.gap_was[symbol] = fast.value - slow.value
+        fast.step(close)
+        slow.step(close)
+
+    def _gap(self, symbol):
+        fast = self.fast.get(symbol)
+        slow = self.slow.get(symbol)
+        if fast is None or slow is None or fast.value is None or slow.value is None:
+            return None
+        return fast.value - slow.value
 
     def _momentum(self, symbol):
         hist = self.closes[symbol]
         if len(hist) <= MOMENTUM_HOURS:
-            return None
+            return 0.0
         past = hist[-1 - MOMENTUM_HOURS]
-        if past <= 0:
-            return None
-        return hist[-1] / past - 1.0
-
-    def _trend_on(self, symbol):
-        hist = self.closes.get(symbol, [])
-        if len(hist) < SLOW_SPAN:
-            return False
-        close = hist[-1]
-        return close > self.ema_slow[symbol] and self.ema_fast[symbol] > self.ema_slow[symbol]
+        return hist[-1] / past - 1.0 if past > 0 else 0.0
 
     def _just_spiked(self, symbol):
-        """True when the last hourly move alone looks like a blow-off top:
-        opening a fresh position into it fills near the high, so wait a bar."""
         hist = self.closes.get(symbol, [])
         if len(hist) < 2 or hist[-2] <= 0:
             return False
         return hist[-1] / hist[-2] - 1.0 > SPIKE_HOUR
 
-    # -- order helpers ------------------------------------------------------
+    # -- order helpers ----------------------------------------------------------
 
     @staticmethod
     def _buy(symbol, notional):
@@ -108,14 +126,25 @@ class TrendBot:
         return {"side": "sell", "symbol": symbol,
                 "qty": int(qty), "max_slippage_bps": SLIPPAGE_BPS}
 
-    # -- the per-bar decision ------------------------------------------------
+    # -- the per-batch decision ---------------------------------------------------
 
     def on_batch(self, state, batch):
         for fill in batch.get("fills", []):
             if fill.get("status") == "filled":
                 self.filled_trades += 1
+        crossed_up = []
+        crossed_down = set()
         for bar in batch.get("bars", []):
-            self._note_bar(bar["symbol"], int(bar["c"]))
+            symbol = bar["symbol"]
+            self._note_bar(symbol, int(bar["c"]))
+            gap = self._gap(symbol)
+            was = self.gap_was.get(symbol)
+            if gap is None or was is None:
+                continue
+            if gap > 0 and was <= 0:
+                crossed_up.append(symbol)
+            elif gap < 0 and was >= 0:
+                crossed_down.add(symbol)
         if state.warming_up:
             return []
 
@@ -136,41 +165,33 @@ class TrendBot:
         if scored_bar <= self.rest_until:
             return []
 
-        # Rank the symbols whose trend is on, best 12h momentum first.
-        ranked = []
-        for symbol in sorted(state.symbols):
-            if state.close(symbol) is None or not self._trend_on(symbol):
-                continue
-            mom = self._momentum(symbol)
-            ranked.append((-(mom if mom is not None else 0.0), symbol))
-        ranked.sort()
-        wanted = [symbol for _, symbol in ranked[:MAX_POSITIONS]]
-
         orders = []
-        # Leave anything held that is no longer wanted.
+        # Exit events first: cross back down, stop-loss, or take-profit,
+        # each judged on the position's value against what it cost.
         for symbol in sorted(held):
-            if symbol not in wanted:
-                orders.append(self._sell(symbol, held[symbol].qty))
-        # Enter or top up the wanted ones, inside the weight cap and the
-        # cash actually on hand (a same-reply sell does not fund a buy).
-        cash = state.cash
-        for symbol in wanted:
-            room = state.weight_room(symbol)
-            current = state.value(symbol, held[symbol].qty) if symbol in held else 0
-            if current == 0 and self._just_spiked(symbol):
-                continue  # fresh entries only: never chase a vertical hour
-            gap = room - current
-            if gap < equity * DEADBAND:
-                continue
-            spend = min(gap, cash)
-            if spend < min_notional:
-                continue
-            orders.append(self._buy(symbol, spend))
-            cash -= spend
+            holding = held[symbol]
+            value = state.value(symbol, holding.qty)
+            if (symbol in crossed_down
+                    or value <= holding.cost * (1.0 - STOP_LOSS)
+                    or value >= holding.cost * (1.0 + TAKE_PROFIT)):
+                orders.append(self._sell(symbol, holding.qty))
+        # Entry events: this bar's cross-ups compete for the open slots,
+        # strongest 12-hour momentum first; buy once, at target weight.
+        slots = MAX_POSITIONS - (len(held) - sum(1 for o in orders if o["side"] == "sell"))
+        if slots > 0 and crossed_up:
+            fresh = [s for s in crossed_up if s not in held and not self._just_spiked(s)]
+            fresh.sort(key=lambda s: (-self._momentum(s), s))
+            cash = state.cash
+            for symbol in fresh[:slots]:
+                spend = min(state.weight_room(symbol), cash)
+                if spend < min_notional:
+                    continue
+                orders.append(self._buy(symbol, spend))
+                cash -= spend
 
         # Trade-count floor: without enough fills the entry ranks below
         # every bot that meets the guardrail, so manufacture a few small
-        # SOL round trips late in the window if the trend book stayed quiet.
+        # SOL round trips late in the window if the event book stayed quiet.
         if not orders and scored_bar >= FLOOR_START_BAR and self.filled_trades < FLOOR_TRADES:
             sol = held.get("SOL")
             if self.floor_leg != "sell" and sol is None and state.close("SOL") is not None:
@@ -185,7 +206,7 @@ class TrendBot:
         return orders
 
 
-BOT = TrendBot()
+BOT = CrossBot()
 
 
 def on_batch(state, batch):
