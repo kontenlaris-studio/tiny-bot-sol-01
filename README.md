@@ -15,12 +15,11 @@ leaves the position alone until an exit event.
 - Per symbol, keep two EMAs (fast 8, slow 21), each seeded by the plain mean
   of its first closes, so no signal exists until a symbol has 21 bars of
   history; warm-up bars build that history for free.
-- Enter once, at the harness weight cap, on the bar the fast average crosses
+- Enter once, staking a sixth of equity, on the bar the fast average crosses
   above the slow one. When several symbols cross on the same bar, the open
-  slots (at most four positions) go to the strongest 12-hour momentum first,
-  and a fresh entry is skipped for a bar after a one-hour jump over 12%.
-- Exit on the cross back down, on a 15% stop under the position's cost, or
-  on a 35% take-profit over it. No topping up, no rebalancing churn.
+  slots (at most six positions) go to the strongest 12-hour momentum first.
+- Exit on the cross back down, on a 20% stop under the position's cost, or
+  on a 50% take-profit over it. No topping up, no rebalancing churn.
 - A portfolio brake flattens everything and rests twelve bars if equity
   falls 15% under its peak, keeping the run far from the 25% drawdown
   guardrail.

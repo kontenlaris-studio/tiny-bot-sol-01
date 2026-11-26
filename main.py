@@ -4,9 +4,9 @@ Why this shape: on a three-day window of very volatile tokens, a bot that is
 always adjusting its book pays the fee and the impact on every adjustment and
 gets whipsawed by hourly noise. This bot trades only on events. It buys a
 symbol on the bar its fast average crosses above its slow average, sized
-once, up to the harness weight cap, and then leaves the position alone until
-an exit event: the averages cross back down, the position has fallen 15%
-under what it cost, or it has risen 35% over it. Between events it holds or
+once at a sixth of equity, and then leaves the position alone until
+an exit event: the averages cross back down, the position has fallen 20%
+under what it cost, or it has risen 50% over it. Between events it holds or
 sits in USDC. Buy-and-hold owns the whole basket through every dip; this bot
 owns only the names that just turned up, and only while they behave.
 
@@ -15,9 +15,8 @@ Details that matter on this tape:
     no signal exists until a symbol has a slow-span of history; warm-up
     bars (when the harness sends them) build that history for free.
   * When several symbols cross on the same bar, the open slots go to the
-    strongest 12-hour momentum first, and a fresh entry is skipped for a
-    bar when the last hourly move alone jumped more than 12%: that is a
-    blow-off being chased, not a trend being born.
+    strongest 12-hour momentum first. Each entry stakes a sixth of equity,
+    so the book is a diversified set of fresh uptrends, never one big bet.
   * A portfolio brake sits above the per-position stops: if equity falls
     15% under its peak, everything is flattened and the bot rests twelve
     bars, keeping the run far from the contest's 25% drawdown guardrail.
@@ -44,7 +43,6 @@ STAKE_DIVISOR = 6         # one entry stakes equity/6: wide, not concentrated
 SLIPPAGE_BPS = 100        # entries are events; do not chase a gapping open
 STOP_LOSS = 0.20          # exit a position worth this far under its cost
 TAKE_PROFIT = 0.50        # exit a position worth this far over its cost
-SPIKE_HOUR = 0.12         # one-hour jump past this: skip a fresh entry a bar
 BRAKE_DRAWDOWN = 0.15     # equity brake under the running peak
 BRAKE_REST_BARS = 12
 FLOOR_TRADES = 8
@@ -108,12 +106,6 @@ class CrossBot:
             return 0.0
         past = hist[-1 - MOMENTUM_HOURS]
         return hist[-1] / past - 1.0 if past > 0 else 0.0
-
-    def _just_spiked(self, symbol):
-        hist = self.closes.get(symbol, [])
-        if len(hist) < 2 or hist[-2] <= 0:
-            return False
-        return hist[-1] / hist[-2] - 1.0 > SPIKE_HOUR
 
     # -- order helpers ----------------------------------------------------------
 
